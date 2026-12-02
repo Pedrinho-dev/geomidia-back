@@ -133,7 +133,7 @@ class MediaAsset(Base):
     expiration_date: Mapped[date | None] = mapped_column(Date, index=True, nullable=True)
     radius_meters: Mapped[int] = mapped_column(nullable=False)
     status: Mapped[str] = mapped_column(
-        String(16), index=True, nullable=False, default="novos processos", server_default="novos processos"
+        String(40), index=True, nullable=False, default="novos processos", server_default="novos processos"
     )
     justification: Mapped[str | None] = mapped_column(Text, nullable=True)
     attachment_links: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -162,7 +162,8 @@ class MediaAsset(Base):
         ),
         CheckConstraint(
             "status in ('novos processos', 'aprovado', 'irregular', 'análise', 'exigência', "
-            "'vencido', 'cartografia', 'jurídico', 'vistoria')",
+            "'vencido', 'cartografia', 'jurídico', 'vistoria', "
+            "'sem processo', 'permissão de instalação', 'indeferido/vistoria', 'arquivado/indeferido', 'certidão conformidade', 'análise suspensa', 'implantado', 'em andamento', 'sanado', 'não sanado')",
             name="ck_media_assets_status",
         ),
         CheckConstraint("latitude between -90 and 90", name="ck_media_assets_latitude"),
