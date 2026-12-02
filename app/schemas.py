@@ -33,6 +33,16 @@ class MediaStatus(str, Enum):
     cartography = "cartografia"
     legal = "jurídico"
     inspection = "vistoria"
+    no_process = "sem processo"
+    installation_permission = "permissão de instalação"
+    inspection_denied = "indeferido/vistoria"
+    archived_denied = "arquivado/indeferido"
+    compliance_certificate = "certidão conformidade"
+    suspended_analysis = "análise suspensa"
+    installed = "implantado"
+    in_progress = "em andamento"
+    remedied = "sanado"
+    not_remedied = "não sanado"
 
 
 class ActivityType(str, Enum):
