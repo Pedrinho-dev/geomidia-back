@@ -1,4 +1,5 @@
 from functools import lru_cache
+from ipaddress import ip_network
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from pydantic import EmailStr, field_validator, model_validator
@@ -8,6 +9,7 @@ from sqlalchemy.engine import make_url
 
 class Settings(BaseSettings):
     environment: str = "development"
+    vercel_env: str = ""
     database_url: str = "postgresql+psycopg://geomidia:geomidia@localhost:5432/geomidia"
     database_direct_url: str | None = None
     cors_origins: str = "http://localhost:3000,http://localhost:5173"
@@ -24,6 +26,7 @@ class Settings(BaseSettings):
     city_max_longitude: float = -54.40
     public_form_origins: str = "http://localhost:5173"
     public_submission_rate_limit: int = 5
+    public_trusted_proxy_cidrs: str = ""
     supabase_url: str | None = None
     supabase_service_role_key: str | None = None
     supabase_storage_bucket: str = "application-form-attachments"
@@ -88,15 +91,26 @@ class Settings(BaseSettings):
     def receipt_email_configured(self) -> bool:
         return bool(self.smtp_host and self.smtp_from_email)
 
+    @property
+    def is_production(self) -> bool:
+        return self.environment.lower() == "production" or self.vercel_env.lower() == "production"
+
+    @property
+    def public_proxy_networks(self):
+        return tuple(ip_network(value.strip()) for value in self.public_trusted_proxy_cidrs.split(",") if value.strip())
+
     @model_validator(mode="after")
     def validate_production_security(self) -> "Settings":
         if self.bootstrap_admin_password and len(self.bootstrap_admin_password) < 12:
             raise ValueError("BOOTSTRAP_ADMIN_PASSWORD deve ter pelo menos 12 caracteres.")
-        if self.environment.lower() == "production":
+        _ = self.public_proxy_networks
+        if self.is_production or self.vercel_env.lower() == "preview":
             if self.jwt_secret == "development-only-change-me" or len(self.jwt_secret) < 32:
                 raise ValueError("JWT_SECRET deve ter pelo menos 32 caracteres em producao.")
             if self.create_tables:
-                raise ValueError("CREATE_TABLES deve ser false em producao; use Alembic.")
+                raise ValueError("CREATE_TABLES deve ser false no ambiente publicado; use Alembic.")
+            if self.supabase_url and urlsplit(self.supabase_url).scheme != "https":
+                raise ValueError("SUPABASE_URL deve usar HTTPS no ambiente publicado.")
         return self
 
 

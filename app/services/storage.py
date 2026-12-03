@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from urllib.parse import quote, urljoin
+from urllib.parse import parse_qs, quote, urljoin, urlsplit
 
 import httpx
 
@@ -45,13 +45,25 @@ class SupabaseStorage:
         if not api_key.startswith("sb_secret_"):
             self.headers["Authorization"] = f"Bearer {api_key}"
 
+    async def require_private_bucket(self) -> None:
+        message = "O bucket de anexos precisa estar privado."
+        try:
+            async with httpx.AsyncClient(timeout=10) as client:
+                response = await client.get(
+                    f"{self.storage_url}/bucket/{quote(self.bucket, safe='')}", headers=self.headers,
+                )
+        except httpx.HTTPError as exc:
+            raise StorageRequestError(message) from exc
+        if self._json_or_raise(response, message).get("public") is not False:
+            raise StorageRequestError(message)
+
     async def create_signed_upload(self, object_path: str) -> SignedUpload:
         encoded_path = quote(f"{self.bucket}/{object_path}", safe="/")
         try:
             async with httpx.AsyncClient(timeout=15) as client:
                 response = await client.post(
                     f"{self.storage_url}/object/upload/sign/{encoded_path}",
-                    headers=self.headers,
+                    headers={**self.headers, "x-upsert": "false"},
                     json={},
                 )
         except httpx.HTTPError as exc:
@@ -60,7 +72,7 @@ class SupabaseStorage:
         relative_url = data.get("url")
         if not isinstance(relative_url, str) or not relative_url:
             raise StorageRequestError("O Storage nao devolveu uma URL de upload valida.")
-        return SignedUpload(path=object_path, signed_url=urljoin(f"{self.storage_url}/", relative_url.lstrip("/")))
+        return SignedUpload(path=object_path, signed_url=self._signed_url(relative_url, "object/upload/sign"))
 
     async def get_object_metadata(self, object_path: str) -> ObjectMetadata | None:
         encoded_path = quote(f"{self.bucket}/{object_path}", safe="/")
@@ -115,7 +127,22 @@ class SupabaseStorage:
         relative_url = data.get("signedURL") or data.get("signedUrl")
         if not isinstance(relative_url, str) or not relative_url:
             raise StorageRequestError("O Storage nao devolveu uma URL de download valida.")
-        return urljoin(f"{self.storage_url}/", relative_url.lstrip("/"))
+        return self._signed_url(relative_url, "object/sign")
+
+    def _signed_url(self, value: str, route: str) -> str:
+        storage = urlsplit(self.storage_url)
+        if value.startswith(f"{storage.path}/"):
+            value = value.removeprefix(storage.path)
+        resolved = urljoin(f"{self.storage_url}/", value.lstrip("/"))
+        signed = urlsplit(resolved)
+        if (
+            (signed.scheme, signed.netloc) != (storage.scheme, storage.netloc)
+            or not signed.path.startswith(f"{storage.path}/{route}/")
+            or signed.fragment
+            or not parse_qs(signed.query).get("token")
+        ):
+            raise StorageRequestError("O Storage não devolveu uma URL assinada válida.")
+        return resolved
 
     @staticmethod
     def _json_or_raise(response: httpx.Response, message: str) -> dict:

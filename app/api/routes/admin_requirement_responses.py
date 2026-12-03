@@ -7,6 +7,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.routes.requirement_responses import response_receipt_data
+from app.core.config import get_settings
 from app.core.security import require_roles
 from app.db.models import PublicSubmissionDraft, User
 from app.db.session import get_session
@@ -115,7 +116,12 @@ async def get_requirement_attachment_download(
     if attachment_index < 0 or attachment_index >= len(draft.attachments):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Anexo não encontrado.")
     try:
-        url = await SupabaseStorage().create_download_url(draft.attachments[attachment_index]["object_path"])
+        storage = SupabaseStorage()
+        path = draft.attachments[attachment_index]["object_path"]
+        settings = get_settings()
+        if settings.is_production:
+            await storage.require_private_bucket()
+        url = await storage.create_download_url(path)
     except (StorageConfigurationError, StorageRequestError) as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
