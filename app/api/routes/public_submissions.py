@@ -1,13 +1,12 @@
 import asyncio
 import hmac
 import logging
-import re
 import secrets
-import unicodedata
 import uuid
 from collections import Counter
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
+from ipaddress import ip_address
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from sqlalchemy import func, select
@@ -79,17 +78,25 @@ def validate_public_origin(request: Request, settings: Settings) -> None:
 
 
 def client_fingerprint(request: Request, settings: Settings) -> str:
-    forwarded = request.headers.get("x-forwarded-for", "").split(",", 1)[0].strip()
-    address = forwarded or (request.client.host if request.client else "unknown")
+    address = request.client.host if request.client else "unknown"
+    try:
+        if settings.vercel_env.lower() in {"production", "preview"}:
+            address = str(ip_address(request.headers.get("x-vercel-forwarded-for", "").strip()))
+        elif settings.public_proxy_networks:
+            peer = ip_address(address)
+            for item in reversed(request.headers.get("x-forwarded-for", "").split(",")):
+                if not any(peer in network for network in settings.public_proxy_networks):
+                    break
+                peer = ip_address(item.strip())
+            address = str(peer)
+    except ValueError:
+        pass
     return hmac.new(settings.jwt_secret.encode(), address.encode(), sha256).hexdigest()
 
 
-def safe_filename(filename: str) -> str:
-    normalized = unicodedata.normalize("NFKD", filename)
-    ascii_name = normalized.encode("ascii", "ignore").decode("ascii")
-    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "-", ascii_name).strip(".-")
-    cleaned = re.sub(r"-+(\.[A-Za-z0-9]+)$", r"\1", cleaned)
-    return (cleaned or "arquivo")[-120:]
+def public_attachment_path(draft_id: uuid.UUID, attachment: PublicAttachmentInput) -> str:
+    extension = attachment.filename.rsplit(".", 1)[1].lower()
+    return f"public-submissions/{draft_id}/{attachment.category}/{uuid.uuid4()}.{extension}"
 
 
 def attachment_kind(attachment: PublicAttachmentInput) -> str | None:
@@ -141,7 +148,10 @@ async def enforce_public_draft_limit(session: AsyncSession, fingerprint: str, se
 
 
 async def validate_uploaded_attachments(storage: SupabaseStorage, attachments: list[dict]) -> None:
+    settings = get_settings()
     try:
+        if settings.is_production:
+            await storage.require_private_bucket()
         metadata = await asyncio.gather(*(storage.get_object_metadata(item["object_path"]) for item in attachments))
         for attachment, item in zip(attachments, metadata, strict=True):
             if item is None:
@@ -386,14 +396,13 @@ async def initiate_public_submission(
         attachment_records.append(
             {
                 **attachment.model_dump(),
-                "object_path": (
-                    f"public-submissions/{draft_id}/{attachment.category}/"
-                    f"{uuid.uuid4()}-{safe_filename(attachment.filename)}"
-                ),
+                "object_path": public_attachment_path(draft_id, attachment),
             }
         )
 
     try:
+        if settings.is_production:
+            await storage.require_private_bucket()
         signed_uploads = await asyncio.gather(
             *(storage.create_signed_upload(item["object_path"]) for item in attachment_records)
         )
@@ -416,7 +425,6 @@ async def initiate_public_submission(
         uploads=[
             PublicUploadTarget(
                 client_id=record["client_id"],
-                object_path=record["object_path"],
                 signed_url=signed.signed_url,
             )
             for record, signed in zip(attachment_records, signed_uploads, strict=True)

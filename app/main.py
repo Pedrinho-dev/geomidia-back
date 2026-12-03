@@ -36,6 +36,7 @@ app = FastAPI(
     version="1.0.0",
     description="API para inventario, analise territorial e mapa GIS de midia exterior.",
     lifespan=lifespan,
+    openapi_url=None if settings.is_production else "/openapi.json",
 )
 
 app.add_middleware(
@@ -54,6 +55,12 @@ async def request_id_middleware(request: Request, call_next):
     request.state.request_id = request_id
     response = await call_next(request)
     response.headers["X-Request-ID"] = request_id
+    path = request.url.path
+    if (
+        (request.method == "POST" and path.startswith("/api/public/solicitacoes/"))
+        or ("/attachments/" in path and path.endswith("/download"))
+    ):
+        response.headers["Cache-Control"] = "no-store"
     return response
 
 app.include_router(health.router)

@@ -482,7 +482,6 @@ class PublicUploadTarget(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
     client_id: str = Field(alias="idCliente")
-    object_path: str = Field(alias="caminhoObjeto")
     signed_url: str = Field(alias="urlAssinada")
 
 

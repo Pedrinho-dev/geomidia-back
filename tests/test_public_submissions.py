@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
+from uuid import uuid4
 
 import httpx
 from fastapi import HTTPException
@@ -18,11 +19,12 @@ from app.api.routes.media_rules import calculate_rule_radius
 from app.api.routes.public_submissions import (
     application_form_from_public,
     area_rule_snapshot,
+    client_fingerprint,
     enforce_public_draft_limit,
     initiate_public_submission,
     matches_file_signature,
+    public_attachment_path,
     public_vehicle_rules,
-    safe_filename,
     validate_attachment_manifest,
     validate_draft_area_rule,
     validate_public_vehicle_rule,
@@ -38,7 +40,7 @@ from app.schemas import (
     PublicNewProcessPayload,
     PublicSubmissionInitiate,
 )
-from app.services.storage import ObjectMetadata, StorageConfigurationError, SupabaseStorage
+from app.services.storage import ObjectMetadata, StorageConfigurationError, StorageRequestError, SupabaseStorage
 
 
 def valid_public_payload(**overrides):
@@ -312,11 +314,24 @@ class PublicSubmissionTests(unittest.TestCase):
 
         self.assertEqual(context.exception.status_code, 422)
 
-    def test_filename_is_reduced_to_safe_storage_name(self):
-        name = safe_filename("../../Projeto São João (final).PDF")
+    def test_storage_path_does_not_reveal_the_original_filename(self):
+        draft_id = uuid4()
+        document = attachment("projetoEstrutural", filename="Projeto São João.PDF")
+        path = public_attachment_path(draft_id, document)
 
-        self.assertEqual(name, "Projeto-Sao-Joao-final.PDF")
-        self.assertNotIn("/", name)
+        self.assertRegex(path, rf"^public-submissions/{draft_id}/projetoEstrutural/[0-9a-f-]{{36}}\.pdf$")
+        self.assertNotEqual(path, public_attachment_path(draft_id, document))
+
+    def test_signed_urls_cannot_point_outside_the_storage_route(self):
+        storage = SupabaseStorage(
+            Settings(supabase_url="https://example.supabase.co", supabase_service_role_key="sb_secret_example")
+        )
+        path = "/object/upload/sign/bucket/document.pdf?token=upload-token"
+        self.assertEqual(storage._signed_url(path, "object/upload/sign"), f"{storage.storage_url}{path}")
+        with self.assertRaises(StorageRequestError):
+            storage._signed_url(f"https://example.net/storage/v1{path}", "object/upload/sign")
+        with self.assertRaises(StorageRequestError):
+            storage._signed_url("/object/public/bucket/document.pdf?token=invalid", "object/upload/sign")
 
     def test_current_supabase_secret_uses_only_apikey_header(self):
         storage = SupabaseStorage(
@@ -370,6 +385,13 @@ class PublicRolloutCompatibilityTests(unittest.IsolatedAsyncioTestCase):
 
 
 class PublicUploadSecurityTests(unittest.IsolatedAsyncioTestCase):
+    def test_fingerprint_ignores_forwarded_ip_from_untrusted_peer(self):
+        settings = Settings(public_trusted_proxy_cidrs="10.0.0.0/8")
+        scope = {"type": "http", "client": ("192.0.2.1", 1234)}
+        plain = Request({**scope, "headers": []})
+        forged = Request({**scope, "headers": [(b"x-forwarded-for", b"192.0.2.2")]})
+        self.assertEqual(client_fingerprint(plain, settings), client_fingerprint(forged, settings))
+
     async def test_storage_accepts_signed_pdf_above_old_limit_through_25_mib(self):
         for size in (11 * 1024 * 1024, PUBLIC_ATTACHMENT_MAX_BYTES):
             with self.subTest(size=size):

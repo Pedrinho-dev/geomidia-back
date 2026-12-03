@@ -17,6 +17,7 @@ from app.api.routes.media_assets import (
     ensure_direct_status_change_allowed,
     log_activity,
 )
+from app.core.config import get_settings
 from app.core.security import require_roles
 from app.db.models import ActivityLog, ApplicationForm, ApplicationFormAttachment, MediaAsset, User
 from app.db.session import get_session
@@ -335,7 +336,11 @@ async def get_application_form_attachment_download(
     if attachment is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Anexo nao encontrado.")
     try:
-        url = await SupabaseStorage().create_download_url(attachment.object_path)
+        storage = SupabaseStorage()
+        settings = get_settings()
+        if settings.is_production:
+            await storage.require_private_bucket()
+        url = await storage.create_download_url(attachment.object_path)
     except (StorageConfigurationError, StorageRequestError) as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,

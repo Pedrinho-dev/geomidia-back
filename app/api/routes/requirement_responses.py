@@ -19,7 +19,7 @@ from app.api.routes.public_submissions import (
     attachment_kind,
     client_fingerprint,
     enforce_public_draft_limit,
-    safe_filename,
+    public_attachment_path,
     storage_or_503,
     validate_public_origin,
     validate_uploaded_attachments,
@@ -154,23 +154,27 @@ async def initiate_requirement_response(
     records = [
         {
             **item.model_dump(),
-            "object_path": f"public-submissions/{draft_id}/respostaExigencia/{uuid.uuid4()}-{safe_filename(item.filename)}",
+            "object_path": public_attachment_path(draft_id, item),
         }
         for item in body.attachments
     ]
     try:
+        if settings.is_production:
+            await storage.require_private_bucket()
         signed_uploads = await asyncio.gather(*(storage.create_signed_upload(item["object_path"]) for item in records))
     except StorageRequestError as exc:
         raise HTTPException(status_code=503, detail="Não foi possível preparar o envio dos anexos.") from exc
     session.add(PublicSubmissionDraft(
         id=draft_id, token_hash=sha256(token.encode()).hexdigest(),
-        client_fingerprint=fingerprint, payload=body.payload.model_dump(mode="json"), attachments=records,
+        client_fingerprint=fingerprint,
+        payload=body.payload.model_dump(mode="json"),
+        attachments=records,
     ))
     await session.commit()
     return PublicSubmissionInitiated(
         draft_id=draft_id, token=token,
         uploads=[
-            PublicUploadTarget(client_id=record["client_id"], object_path=record["object_path"], signed_url=upload.signed_url)
+            PublicUploadTarget(client_id=record["client_id"], signed_url=upload.signed_url)
             for record, upload in zip(records, signed_uploads, strict=True)
         ],
     )
